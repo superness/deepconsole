@@ -748,6 +748,15 @@ async function sendMessage(textArg) {
 
         case 'ask':
           finishStreaming();
+          // Autonomous (programmatic) jobs have nobody watching the ask panel: answer
+          // command-approval asks automatically — run ordinary commands, refuse risky ones.
+          if (!fromInput && data && data.kind === 'command_approval') {
+            const approve = !data.risky;
+            addMessage('user', `[Autonomous] ${approve ? 'approved' : 'declined risky'} command: ${data.command || ''}`);
+            window.deepconsole.llm.respond(currentSessionId, approve ? 'yes' : 'no')
+              .catch((err) => console.error('Auto-approval response error:', err));
+            break;
+          }
           showAskPanel(data.question);
           break;
 
