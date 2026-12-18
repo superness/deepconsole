@@ -19,6 +19,9 @@ let memoryRawData = {};               // cache of loaded memory for exploration 
 const recentToolBuffer = [];   // [{status:'call'|'result', name, args, result}]
 let lastAIMessage = '';
 let doctorCleanup = null;
+// Dr. Claude is developer-only (needs a local ClaudePlus proxy); release builds report false.
+let drClaudeEnabled = false;
+window.deepconsole.features?.().then((f) => { drClaudeEnabled = !!(f && f.drClaude); }).catch(() => {});
 
 // Reused by both the delegation panel and the agents list (line ~774)
 const HAT_ICONS = {
@@ -612,8 +615,9 @@ function showErrorWithDoctor(errorMsg) {
   avatar.textContent = '⟁';
   const bubble = document.createElement('div');
   bubble.className = 'message-bubble';
-  bubble.innerHTML = `<span style="color:var(--error)">⚠️ Error: ${escapeHtml(errorMsg)}</span><br>
-    <button class="ask-claude-btn">🩺 Ask Dr. Claude to diagnose this</button>`;
+  bubble.innerHTML = `<span style="color:var(--error)">⚠️ Error: ${escapeHtml(errorMsg)}</span>` +
+    (drClaudeEnabled ? `<br>
+    <button class="ask-claude-btn">🩺 Ask Dr. Claude to diagnose this</button>` : '');
   content.appendChild(avatar);
   content.appendChild(bubble);
   div.appendChild(content);

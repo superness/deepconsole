@@ -207,3 +207,17 @@ test('early exit is reported as failed with exit code and log tail', async () =>
     if (prev === undefined) delete process.env.DEEPCONSOLE_PYTHON; else process.env.DEEPCONSOLE_PYTHON = prev;
   }
 });
+
+test('packaged backend never inherits ClaudePlus / git-workflow settings', () => {
+  const res = tmpDir();
+  fs.mkdirSync(path.join(res, 'abuddi-backend'), { recursive: true });
+  fs.writeFileSync(path.join(res, 'abuddi-backend', 'abuddi-backend.exe'), '');
+  const env = { PATH: 'x', ABUDDI_CLAUDEPLUS_URL: 'http://127.0.0.1:8081', ABUDDI_GIT_WORKFLOW: '1', ABUDDI_GIT_WORKFLOW_DIR: 'C:/repo' };
+  const packaged = new B.BackendManager({ packaged: true, userDataDir: tmpDir(), resourcesPath: res, env: () => ({ ...env }) });
+  const c = packaged._command(12345);
+  assert.ok(!c.error, c.error);
+  assert.strictEqual(c.env.ABUDDI_CLAUDEPLUS_URL, undefined);
+  assert.strictEqual(c.env.ABUDDI_GIT_WORKFLOW, undefined);
+  assert.strictEqual(c.env.ABUDDI_GIT_WORKFLOW_DIR, undefined);
+  assert.strictEqual(c.env.PATH, 'x');
+});

@@ -282,6 +282,11 @@ class BackendManager {
       const dataDir = path.join(this.userDataDir, 'backend');
       try { fs.mkdirSync(dataDir, { recursive: true }); } catch {}
       env.ABUDDI_DATA_DIR = dataDir;
+      // Release builds never use ClaudePlus or its git-review workflow, even if these
+      // happen to be set in the user's environment.
+      delete env.ABUDDI_CLAUDEPLUS_URL;
+      delete env.ABUDDI_GIT_WORKFLOW;
+      delete env.ABUDDI_GIT_WORKFLOW_DIR;
       return { cmd: exe, args: portArgs, cwd: dataDir, env, label: exe };
     }
     const py = resolvePython(process.env);

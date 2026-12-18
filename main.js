@@ -805,11 +805,17 @@ ipcMain.handle('dialog:saveFile', async (event, { defaultName, content }) => {
 });
 
 // ─── Dr. Claude Diagnosis ──────────────────────────────────────────────────
+// Developer-only: Dr. Claude needs a local ClaudePlus proxy (port 8081) driving the
+// Claude Code CLI. Release builds never contact it; the renderer hides the button.
+const DR_CLAUDE_ENABLED = !app.isPackaged;
 const CLAUDEPLUS_PORT = 8081;
 // Dev: this repo. Packaged: the arm's workspace (the app dir is read-only asar).
 function drClaudeDefaultDir() { return (app.isPackaged ? armWorkspace() : DEEPCONSOLE_DIR).replace(/\\/g, '/'); }
 
+ipcMain.handle('app:features', () => ({ drClaude: DR_CLAUDE_ENABLED }));
+
 ipcMain.handle('claude:diagnose', async (event, { errorMsg, lastAIMessage, recentTools, workingDir, sessionId }) => {
+  if (!DR_CLAUDE_ENABLED) return { error: 'Dr. Claude is not available in this build.' };
   let historyBlock = '(no session id provided)';
   if (sessionId) {
     try {

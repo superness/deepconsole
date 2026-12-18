@@ -144,7 +144,10 @@ contextBridge.exposeInMainWorld('deepconsole', {
   // Save dialog
   saveFile: (defaultName, content) => ipcRenderer.invoke('dialog:saveFile', { defaultName, content }),
 
-  // Dr. Claude diagnosis
+  // Which optional features this build offers, e.g. { drClaude: false } in release builds
+  features: () => ipcRenderer.invoke('app:features'),
+
+  // Dr. Claude diagnosis (developer builds only; see features().drClaude)
   claude: {
     diagnose: (errorMsg, lastAIMessage, recentTools, workingDir, sessionId) =>
       ipcRenderer.invoke('claude:diagnose', { errorMsg, lastAIMessage, recentTools, workingDir, sessionId }),
