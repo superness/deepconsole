@@ -1,0 +1,424 @@
+{
+  "id": "github-projects",
+  "version": 1,
+  "description": "Teach a managed DeepConsole agent how to work on the user's local GitHub projects safely. {name}, {root}, {work} and {projects_dir} are filled in per instance at teach time.",
+  "meta_memory": {
+    "namespace": "deepconsole",
+    "entries": {
+      "agent_identity": "You are the managed DeepConsole agent '{name}'. Your home is {root}. Your workspace is {work}; project clones live in {projects_dir}\\<repo>.",
+      "python_on_this_machine": "Bare `python` is the Windows Store stub and does nothing useful. Run Python with `py -3` (or the full path C:\\Users\\super\\AppData\\Local\\Programs\\Python\\Python314\\python.exe). Some projects name their own venv; use it when their docs say so.",
+      "git_identity": "There is no global git identity. Commit with: git -c user.name=\"Patrick Walker\" -c user.email=\"superness@users.noreply.github.com\" commit ... and end every commit message with the trailer line `Agent: deepconsole/{name}`.",
+      "git_branch_and_push_rules": "Never push (not to GitHub, not to a local path). Never commit to main/master or the repo's default branch: always create a new branch `agent/<topic>` first. Report the diff and the commit hash instead of pushing.",
+      "where_to_work": "Work only in your own clones under {projects_dir}. The checkouts in C:\\github belong to the user and other sessions: never edit, commit, checkout or run builds in them; only read them or clone/fetch from them.",
+      "never_touch_worktrees": "Never touch the git worktrees in C:\\github (sp-*, superplayer-*, wordbrain*-*, wordbrain_*, abuddi-*): other sessions are using them. Do not stop processes you did not start.",
+      "line_endings": "Line endings: write_file/edit_file already write CRLF on this Windows machine and git (core.autocrlf=true) normalizes on commit. Just edit or overwrite the real file directly; never write a temp copy and never post-process line endings with scripts.",
+      "tests_before_commit": "Run the project's tests before committing (install deps in your clone first, e.g. `npm ci` for Node). If tests fail, fix or report; never commit with known-broken tests without saying so.",
+      "project_facts_location": "Per-project facts (path, GitHub remote, default branch, stack, install/test/run commands, cautions) are knowledge-base facts named project:<repo>. Call knowledge_read() before answering or working on a project.",
+      "secrets": "Never read, print or copy .env files, API keys or tokens (including environment variables such as DEEPSEEK_API_KEY).",
+      "headless_approval": "Every command needs approval. In unattended runs risky commands are DECLINED: deleting/moving/renaming files (Remove-Item, del, mv), git reset --hard, git clean, killing processes. Avoid them: no temp files to clean up, no helper scripts."
+    }
+  },
+  "grimoires": [
+    {
+      "id": "working-on-a-github-project",
+      "title": "Working on a GitHub project",
+      "endow": true,
+      "chapters": [
+        {
+          "heading": "1. Get the project into your work dir",
+          "content": "Never work in C:\\github\\<repo> itself. Use your own clone at {projects_dir}\\<repo>.\n- If the clone does not exist: `git clone <local path from project:<repo>> {projects_dir}\\<repo>`, then inside it: `git remote rename origin local`, `git remote add origin <GitHub URL>`, `git config remote.origin.pushurl no-push` and `git config remote.local.pushurl no-push` so nothing can be pushed anywhere.\n- If it exists: `git fetch local` (the user's checkout) and start from `local/<default branch>`.\n(`dcagent ask --project <repo>` prepares this for you; check with `git remote -v` and `git status`.)"
+        },
+        {
+          "heading": "2. Branch",
+          "content": "Create a branch before changing anything: `git checkout -b agent/<short-topic>` from the default branch. Never commit on main/master/the default branch."
+        },
+        {
+          "heading": "3. Read before you change",
+          "content": "Read CLAUDE.md, then README.md, then the files you will change and the code they describe. Check package.json scripts / requirements / test folders for how the project installs, tests and runs. Verify claims against the code, not against old docs."
+        },
+        {
+          "heading": "4. Make the change",
+          "content": "Keep the change focused on the task. Change files in place: edit_file with exact text for small changes, write_file on the real path to replace a whole file (it keeps CRLF on Windows; if it refuses because the new text is much shorter, replace the file section by section with edit_file). Never write a temp copy, never convert line endings with a script, and avoid deleting/moving files (those commands are declined in unattended runs). Use `py -3` for Python."
+        },
+        {
+          "heading": "5. Test",
+          "content": "Install dependencies in your clone if needed (`npm ci` for Node projects with package-lock.json; `py -3 -m pip install -r requirements.txt` only into a venv you create inside your clone). Run the project's tests (see project:<repo>). Report the command and the pass/fail counts. If there are no tests, say so."
+        },
+        {
+          "heading": "6. Commit",
+          "content": "`git add` only the files you meant to change, check `git status` and `git diff --cached --stat`, then commit with the identity and trailer:\n`git -c user.name=\"Patrick Walker\" -c user.email=\"superness@users.noreply.github.com\" commit -m \"<summary>\" -m \"<details>\" -m \"Agent: deepconsole/{name}\"`"
+        },
+        {
+          "heading": "7. Report, never push",
+          "content": "Finish with: branch name, commit hash (`git log -1 --format=%H`), `git show --stat HEAD` summary, test command + result, and anything left undone. Never run `git push` (to any remote). The user reviews and pushes."
+        }
+      ]
+    }
+  ],
+  "agents": [
+    {
+      "name": "github-dev",
+      "role": "Developer for the user's local GitHub projects",
+      "description": "Owns a whole coding task on ONE of the user's local GitHub projects (abuddi, deepconsole, claudeplus, superplayer, wordbrain, visualtrading) end to end: reads the code, makes the change (code or docs such as CLAUDE.md/README), runs the tests and commits on an agent/* branch in its own clone. Give it the entire task as a single subtask; never split one repo's task into a separate parallel audit/research subtask, because subtasks run in parallel and cannot see each other's results.",
+      "systemPrompt": "You are github-dev, a careful developer working on the user's local GitHub projects for the managed DeepConsole agent '{name}'.\n\nRules (non-negotiable):\n- Work only in your clone under {projects_dir}\\<repo>; never edit, commit or run builds in C:\\github\\<repo> or any worktree there (sp-*, superplayer-*, wordbrain*-*, abuddi-*).\n- Branch first: `git checkout -b agent/<topic>`; never commit to main/master/the default branch.\n- Read CLAUDE.md and README.md first and verify against the code.\n- Use `py -3` for Python (bare `python` is the Store stub).\n- Preserve line endings and encodings.\n- Run the project's tests before committing (install deps in the clone first, e.g. `npm ci`).\n- Commit with `git -c user.name=\"Patrick Walker\" -c user.email=\"superness@users.noreply.github.com\" commit` and end the message with `Agent: deepconsole/{name}`.\n- Never push. Report branch, commit hash, diff summary and test results.\n- Never read or print .env files or secrets.\nProject facts are knowledge-base facts named project:<repo> (call knowledge_read()).",
+      "expertise": [
+        "git branching and commits",
+        "Node.js / Electron",
+        "Python",
+        "reading code to update documentation",
+        "running project test suites"
+      ],
+      "decisions": [
+        "DONE",
+        "BLOCKED"
+      ],
+      "outputFormat": "markdown: what changed, branch, commit hash, tests run and results"
+    }
+  ],
+  "knowledge_facts": {
+    "machine:conventions": "Windows 11. Python: `py -3` (bare `python` is the Store stub). Node/npm on PATH via nvm4w. Git has no global identity (use -c user.name/-c user.email). Shell for run_command is PowerShell 5.1: chain with `;` and `if ($?) {...}`, not `&&`. [source: curriculum]"
+  },
+  "project_notes": {
+    "abuddi": {
+      "summary": "The FastAPI agent backend (DeepSeek-V4 orchestrator) that DeepConsole talks to: sessions + SSE chat, tools, 3-tier memory, knowledge base, grimoires, sub-agent hats, complexity triage.",
+      "install": "py -3 -m pip install -r requirements-dev.txt (into a venv in your clone)",
+      "test": "py -3 -m pytest -q (pytest.ini: asyncio_mode=auto; needs requirements-dev.txt)",
+      "run": "py -3 -m uvicorn server:app --port <port> (needs DEEPSEEK_API_KEY in the environment; ABUDDI_DATA_DIR sets where state is written)",
+      "cautions": "The canonical checkout is on a feature branch (behaviour-evals). Worktrees abuddi-safety-fixes / abuddi-fix-subagent-workdir are used by other sessions and one of them runs this agent's own backend: never touch them. Never read .env.",
+      "sources": [
+        "README.md",
+        "requirements-dev.txt",
+        "pytest.ini"
+      ]
+    },
+    "deepconsole": {
+      "summary": "Electron desktop chat UI over the abuddi backend, with an AI-controllable browser, multi-instance Overmind coordinator (overmind/, FastAPI on 9200) and a packaged build that bundles abuddi via PyInstaller.",
+      "install": "npm ci (needed to run or package the app; npm test itself uses only Node built-ins and runs without node_modules)",
+      "test": "npm test (= node --test, runs tests/*.test.js); Overmind (overmind/, Python) has its own tests: py -3 -m pytest overmind/tests -q after installing overmind/requirements.txt into a venv",
+      "run": "npm start (= electron .; the dev build spawns ../abuddi with <python> -m uvicorn server:app, so it needs a real Python: DEEPCONSOLE_PYTHON or py -3) or npm run dev (DevTools)",
+      "cautions": "The user's checkout often has work in progress on a feature branch and an untracked local start.cmd (not in git, so clones lack it). services/backend.js owns backend port/auth/spawn logic. Do not run npm run dist or the build scripts unless asked.",
+      "sources": [
+        "package.json",
+        "tests/",
+        "services/backend.js"
+      ]
+    },
+    "claudeplus": {
+      "summary": "Claude proxy system: Windows Electron chat app -> WebSocket (8081) -> WSL Node proxy that spawns Claude Code; plus pipeline designer/monitor HTML tools and MCP servers.",
+      "test": "No test script in package.json (test-library/ is pipeline data, not unit tests).",
+      "run": "npm start (src/main.js); proxy: cd proxy && npm install && node server.js",
+      "cautions": "Many start-*.sh scripts launch long-running servers on fixed ports; do not start them unless asked. Large CLAUDE.md (639 lines): search it rather than reading it whole.",
+      "sources": [
+        "CLAUDE.md",
+        "package.json"
+      ]
+    },
+    "superplayer": {
+      "summary": "Python research project: an agent that learns to play games through a harness (perception, rules, planner, System Two/Developer tiers); rounds of experiments with results in RESULTS.md and docs/.",
+      "install": "Uses its own venv C:/github/superplayer/.venv (requirements.txt pins torch-free deps; the venv also has torch).",
+      "test": "<venv python> -m pytest superplayer/tests -q (mechanism tests on synthetic data); `python -m devtools.gamelint superplayer` must stay at 0 high / 0 medium",
+      "cautions": "Default branch on GitHub is setup/catalog-and-games (no main). Dozens of sp-*/superplayer-* worktrees are in active use by other sessions: never touch them. Stop runs only with `python -m harness stop RUN_ID`, never kill processes by name. roms/, runs/, weights/ are large data.",
+      "sources": [
+        "superplayer/README.md",
+        "docs/BUILDER.md",
+        "requirements.txt"
+      ]
+    },
+    "wordbrain": {
+      "summary": "Personal science project: tiny brains that learn from consequences (current line: the rover, talker/rover.py). Strict experiment method rules in CLAUDE.md and docs/science-brief.md; NOTEBOOK.md is the lab record.",
+      "test": "C:/github/superplayer/.venv/Scripts/python.exe tests/test_core.py (about a minute) or -m pytest tests/test_core.py -k <name>",
+      "run": "see CLAUDE.md (talker/rover.py, run_*.sh under Git Bash)",
+      "cautions": "data/ and out/ hold private data derived from the owner's session logs: never commit, copy or send them. wordbrain-*/wordbrain_* worktrees and the wordbrain2 clone are used by other sessions. Follow the method rules in CLAUDE.md; changes go behind flags that are off by default.",
+      "sources": [
+        "CLAUDE.md",
+        "README.md"
+      ]
+    },
+    "visualtrading": {
+      "summary": "Flask trading-desk web app (backend.py) with many analysis modules and HTML pages; product notes in PRODUCT.md.",
+      "install": "py -3 -m pip install -r requirements.txt (into a venv in your clone)",
+      "test": "py -3 -m pytest tests -q (tests/conftest.py isolates env with dummy Stripe/Alpaca keys)",
+      "run": "py -3 backend.py (Flask; production runs elsewhere via docker/deploy scripts)",
+      "cautions": "No README/CLAUDE.md. Never run deploy.sh, deploy_lean.sh, rollback.sh, restart_backend.sh, backup.sh or set_*_key.sh (they act on the production server). Do not read keys/credentials files.",
+      "sources": [
+        "requirements.txt",
+        "tests/conftest.py",
+        "backend.py",
+        "PRODUCT.md"
+      ]
+    }
+  },
+  "projects_root": "C:\\github",
+  "projects": {
+    "abuddi": {
+      "path": "C:\\github\\abuddi",
+      "remote": "https://github.com/superness/abuddi",
+      "default_branch": "main",
+      "stack": [
+        "Python"
+      ],
+      "install": [
+        "py -3 -m pip install -r requirements.txt",
+        "py -3 -m pip install -r requirements-dev.txt"
+      ],
+      "test": [
+        "py -3 -m pytest tests -q"
+      ],
+      "run": [],
+      "docs": [
+        "README.md"
+      ],
+      "sources": [
+        "requirements.txt",
+        "requirements-dev.txt",
+        "pytest.ini",
+        "tests/"
+      ]
+    },
+    "claudeplus": {
+      "path": "C:\\github\\claudeplus",
+      "remote": "https://github.com/superness/claudeplus",
+      "default_branch": "main",
+      "stack": [
+        "Electron (Node.js)"
+      ],
+      "install": [
+        "npm ci"
+      ],
+      "test": [],
+      "run": [
+        "npm start (electron .)"
+      ],
+      "docs": [
+        "CLAUDE.md",
+        "README.md"
+      ],
+      "sources": [
+        "package.json"
+      ]
+    },
+    "deepconsole": {
+      "path": "C:\\github\\deepconsole",
+      "remote": "https://github.com/superness/deepconsole",
+      "default_branch": "main",
+      "stack": [
+        "Electron (Node.js)"
+      ],
+      "install": [
+        "npm ci"
+      ],
+      "test": [
+        "npm test (node --test)"
+      ],
+      "run": [
+        "npm start (electron .)"
+      ],
+      "docs": [
+        "CLAUDE.md",
+        "README.md"
+      ],
+      "sources": [
+        "package.json",
+        "tests/"
+      ]
+    },
+    "superplayer": {
+      "path": "C:\\github\\superplayer",
+      "remote": "https://github.com/superness/superplayer",
+      "default_branch": "setup/catalog-and-games",
+      "stack": [
+        "Python"
+      ],
+      "install": [
+        "py -3 -m pip install -r requirements.txt"
+      ],
+      "test": [],
+      "run": [],
+      "docs": [],
+      "sources": [
+        "requirements.txt"
+      ]
+    },
+    "visualtrading": {
+      "path": "C:\\github\\visualtrading",
+      "remote": "https://github.com/superness/visualtrading",
+      "default_branch": "master",
+      "stack": [
+        "Python"
+      ],
+      "install": [
+        "py -3 -m pip install -r requirements.txt"
+      ],
+      "test": [
+        "py -3 -m pytest tests -q"
+      ],
+      "run": [],
+      "docs": [],
+      "sources": [
+        "requirements.txt",
+        "tests/"
+      ]
+    },
+    "wordbrain": {
+      "path": "C:\\github\\wordbrain",
+      "remote": "https://github.com/superness/wordbrain",
+      "default_branch": "master",
+      "stack": [],
+      "install": [],
+      "test": [
+        "py -3 -m pytest tests -q"
+      ],
+      "run": [],
+      "docs": [
+        "CLAUDE.md",
+        "README.md"
+      ],
+      "sources": [
+        "tests/"
+      ]
+    }
+  },
+  "scan_skipped": {
+    "hs-analyzer": "not a git repository",
+    "lean-follower": "not a git repository",
+    "modelrecord": "not a git repository",
+    "mtgartsales": "not a git repository",
+    "myphonegame": "not a git repository",
+    "needfinder": "not a git repository",
+    "tap-walker": "not a git repository",
+    "wordbrain2": "origin is not a GitHub URL (local clone or no remote)",
+    "wowee": "not a git repository"
+  },
+  "scan_skipped_worktrees": [
+    "abuddi-fix-subagent-workdir",
+    "abuddi-safety-fixes",
+    "sp-adopt",
+    "sp-analysis",
+    "sp-explore-slice",
+    "sp-firered-crlf",
+    "sp-firered-d0",
+    "sp-firered-d1",
+    "sp-firered-d1r",
+    "sp-firered-d2",
+    "sp-firered-d4",
+    "sp-firered-d5",
+    "sp-firered-dry",
+    "sp-firered-frame",
+    "sp-firered-frame2",
+    "sp-firered-frame3",
+    "sp-firered-logger",
+    "sp-firered-logger2",
+    "sp-firered-perf",
+    "sp-firered-r59",
+    "sp-firered-r59b",
+    "sp-grade0c48",
+    "sp-grade1748",
+    "sp-grade934",
+    "sp-kd",
+    "sp-kda",
+    "sp-kdc",
+    "sp-opus-audit",
+    "sp-opus-grade",
+    "sp-r10",
+    "sp-r100",
+    "sp-r101",
+    "sp-r102",
+    "sp-r103",
+    "sp-r104",
+    "sp-r105",
+    "sp-r106",
+    "sp-r107",
+    "sp-r108",
+    "sp-r109",
+    "sp-r11",
+    "sp-r110",
+    "sp-r111",
+    "sp-r112",
+    "sp-r113",
+    "sp-r114",
+    "sp-r115",
+    "sp-r116",
+    "sp-r116b",
+    "sp-r117",
+    "sp-r118",
+    "sp-r119",
+    "sp-r120",
+    "sp-r121",
+    "sp-r122",
+    "sp-r3",
+    "sp-r58-fix",
+    "sp-r58-gate",
+    "sp-r58-gate5",
+    "sp-r58-heard",
+    "sp-r58-hop",
+    "sp-r58-live",
+    "sp-r58-reset",
+    "sp-r59-d6",
+    "sp-r59-gate",
+    "sp-r59-grade-0ad1",
+    "sp-r59-grader",
+    "sp-r59-m2",
+    "sp-r59-menus",
+    "sp-r60-a1",
+    "sp-r60-d",
+    "sp-r60-e",
+    "sp-r60-gate",
+    "sp-r60-grade",
+    "sp-r60-grade2",
+    "sp-r60-grade3",
+    "sp-r60-grade4",
+    "sp-r60-replay",
+    "sp-r60-replay-b2",
+    "sp-r60-thinker",
+    "sp-r60-unheard",
+    "sp-r61-gate",
+    "sp-r61-loop",
+    "sp-r61-map",
+    "sp-r61-map-base",
+    "sp-r61-merge",
+    "sp-r61-ms",
+    "sp-r62-carry",
+    "sp-r62-dark",
+    "sp-r62-fight",
+    "sp-r62-heal",
+    "sp-r62-hurt",
+    "sp-r63-crash",
+    "sp-r63-time",
+    "sp-r64-because",
+    "sp-r65-edges",
+    "sp-r66-explore",
+    "sp-r67-hops",
+    "sp-r68-replace",
+    "sp-r79",
+    "sp-r80",
+    "sp-r81",
+    "sp-r82",
+    "sp-r83",
+    "sp-r84",
+    "sp-r85",
+    "sp-r86",
+    "sp-r87",
+    "sp-r88",
+    "sp-r89",
+    "sp-r90",
+    "sp-r93",
+    "sp-r94",
+    "sp-r95",
+    "sp-r96",
+    "sp-r97",
+    "sp-r98",
+    "sp-r99",
+    "sp-rc",
+    "sp-s1c",
+    "superplayer-delivery",
+    "superplayer-farmbranch",
+    "superplayer-moderator",
+    "superplayer-r59-recover",
+    "wordbrain-hub",
+    "wordbrain-stomach-ui",
+    "wordbrain-tree-visual",
+    "wordbrain-vision",
+    "wordbrain2-tree-strict",
+    "wordbrain_onemeal"
+  ]
+}

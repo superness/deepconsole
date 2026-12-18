@@ -415,6 +415,12 @@ function loadArmIdentity() {
 // Each arm's isolated git workspace — its own clones live here, never the shared
 // repo dirs. run_command's cwd is bound to this server-side (see safety.safe_dispatch).
 function armWorkspace() {
+  // Managed agent instances (managed/dcagent.py open) pin the workspace explicitly.
+  if (process.env.DEEPCONSOLE_WORKSPACE) {
+    const ws = path.resolve(process.env.DEEPCONSOLE_WORKSPACE);
+    try { fs.mkdirSync(ws, { recursive: true }); } catch {}
+    return ws;
+  }
   const id = armIdentity || loadArmIdentity();
   // Packaged: per-user app data. Dev: the fleet's sibling .arms dir (../.arms/<arm>/work).
   const ws = app.isPackaged
@@ -897,14 +903,18 @@ app.whenReady().then(() => {
   loadArmIdentity(); // populate armIdentity now so Overmind IPC handlers never deref null
   initBackend();
   backend.start().catch((e) => log(`[LLM] startup error: ${e && e.stack || e}`));
-  if (!app.isPackaged) {
+  // DEEPCONSOLE_OVERMIND=off: a managed agent instance stays out of the dev Overmind fleet.
+  const overmindOn = !app.isPackaged && process.env.DEEPCONSOLE_OVERMIND !== 'off';
+  if (overmindOn) {
     ensureSharedService('Overmind', OVERMIND_PORT, startOvermind);
+  } else if (!app.isPackaged) {
+    log('[Overmind] Disabled (DEEPCONSOLE_OVERMIND=off).');
   } else {
     log('[Overmind] Skipped in packaged build (single-instance).');
   }
   startBrowserApiServer();
   createMainWindow();
-  if (!app.isPackaged) {
+  if (overmindOn) {
     setTimeout(() => {
       overmindRegisterAndHeartbeat();
       overmindSubscribe();
