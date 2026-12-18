@@ -200,3 +200,31 @@ def test_done_broadcasts_learning_event(monkeypatch):
     client.post(f"/board/{item['id']}/done", json={"result": "found 12 apis"})
     assert len(sent) == 1
     assert "Scrape" in sent[0] and "found 12 apis" in sent[0]
+
+
+# ---- auth ----
+import json as _json
+import overmind.app as _appmod
+
+
+def test_auth_required_when_token_set(monkeypatch):
+    monkeypatch.setattr(_appmod, "_TOKEN", "otok")
+    assert client.get("/health").status_code == 200
+    assert client.get("/arms").status_code == 401
+    assert client.get("/arms", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.get("/arms", headers={"Authorization": "Bearer otok"}).status_code == 200
+    assert client.post("/arms/register", json={"id": "a", "name": "A"}).status_code == 401
+
+
+def test_origin_rejected(monkeypatch):
+    monkeypatch.setattr(_appmod, "_TOKEN", "otok")
+    r = client.get("/arms", headers={"Authorization": "Bearer otok", "Origin": "https://evil.example"})
+    assert r.status_code == 403
+    assert "access-control-allow-origin" not in {k.lower() for k in r.headers}
+
+
+def test_backend_target_reads_state_file(monkeypatch, tmp_path):
+    f = tmp_path / "backend.json"
+    f.write_text(_json.dumps({"port": 4321, "token": "btok"}))
+    monkeypatch.setenv("DEEPCONSOLE_BACKEND_STATE", str(f))
+    assert _appmod._backend_target() == ("http://127.0.0.1:4321", "btok")

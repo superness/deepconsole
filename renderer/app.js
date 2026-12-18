@@ -166,9 +166,9 @@ function showSessionPicker(sessions, onPick) {
     item.innerHTML = `
       <div class="picker-item-info">
         <div class="picker-item-title">${title}</div>
-        <div class="picker-item-meta">${escapeHtml(s.backend || '')} · ${id8} · ${when}</div>
+        <div class="picker-item-meta">${escapeHtml(s.backend || '')} · ${escapeHtml(id8)} · ${escapeHtml(when)}</div>
       </div>
-      <div class="picker-item-msgs">${s.message_count} msgs</div>
+      <div class="picker-item-msgs">${escapeHtml(s.message_count)} msgs</div>
     `;
     item.addEventListener('click', () => { picker.style.display = 'none'; onPick(s); });
     list.appendChild(item);
@@ -199,7 +199,7 @@ function showSessionPicker(sessions, onPick) {
 // ─── Initialize Session ─────────────────────────────────────────────────────
 async function resumeOrCreateSession() {
   try {
-    setStatus('offline', 'Connecting...');
+    if (backendState !== 'failed') setStatus('offline', 'Connecting...');
     const sessions = await window.deepconsole.llm.listSessions();
     const nonEmpty = (sessions || []).filter(s => s.message_count > 1);
     if (nonEmpty.length > 0) {
@@ -254,39 +254,144 @@ async function loadHistory(sessionId) {
 
 async function initSession() {
   try {
-    setStatus('offline', 'Connecting...');
+    if (backendState !== 'failed') setStatus('offline', 'Connecting...');
     const session = await window.deepconsole.llm.createSession();
     currentSessionId = session.id;
     setStatus('online', `Ready · ${session.model || 'DeepSeek'}`);
     console.log('[DeepConsole] Session:', currentSessionId);
     return true;
   } catch (err) {
-    setStatus('offline', 'LLM server not ready');
+    // A 'starting'/'failed' backend status owns the title bar (failed also shows the
+    // error panel); don't overwrite it with this generic message.
+    if (backendState !== 'failed' && backendState !== 'starting') setStatus('offline', 'LLM server not ready');
     console.error('Failed to create session:', err);
     return false;
   }
 }
 
-// Auto-retry when server is ready
-window.deepconsole.llm.onReady(async () => {
-  console.log('[DeepConsole] LLM server reported ready');
-  if (!currentSessionId) {
-    if (window.deepconsole.launchAutonomous) {
-      // Launched with --autonomous (e.g. from the fleet manager): skip the session picker,
-      // start a fresh session, and turn autonomous mode on automatically — no manual clicks.
-      await initSession();
-      enableAutonomousMode();
-    } else {
-      await resumeOrCreateSession();
+// Session setup once the backend is reachable. Called from the legacy llm:ready event,
+// from a backend status of 'ready', and at boot; the in-flight guard stops those from
+// racing each other into two session pickers.
+let backendReadyInFlight = null;
+function onBackendReady() {
+  if (backendReadyInFlight) return backendReadyInFlight;
+  backendReadyInFlight = (async () => {
+    console.log('[DeepConsole] LLM server reported ready');
+    if (!currentSessionId) {
+      if (window.deepconsole.launchAutonomous) {
+        // Launched with --autonomous (e.g. from the fleet manager): skip the session picker,
+        // start a fresh session, and turn autonomous mode on automatically — no manual clicks.
+        if (await initSession()) enableAutonomousMode();
+      } else {
+        await resumeOrCreateSession();
+      }
     }
-  }
-  // Load agents
-  loadAgents();
-});
+    loadAgents();
+  })().finally(() => { backendReadyInFlight = null; });
+  return backendReadyInFlight;
+}
+
+// Auto-retry when server is ready (older preloads only have this signal)
+window.deepconsole.llm.onReady(onBackendReady);
 
 function setStatus(state, text) {
   statusDot.className = `status-dot ${state}`;
   statusText.textContent = text;
+}
+
+// ─── Backend status (starting / ready / failed) ─────────────────────────────
+// Newer preloads expose window.deepconsole.backend; without it the app keeps the
+// llm:ready + "Connecting..." behaviour above.
+const backendApi = (window.deepconsole && window.deepconsole.backend) || null;
+let backendState = null;          // last state seen: 'starting' | 'ready' | 'failed' | null
+let lastBackendStatus = null;
+const backendErrorPanel = document.getElementById('backend-error-panel');
+const backendErrorMessage = document.getElementById('backend-error-message');
+const backendErrorLogWrap = document.getElementById('backend-error-log-wrap');
+const backendErrorLog = document.getElementById('backend-error-log');
+const backendErrorNote = document.getElementById('backend-error-note');
+const backendRetryBtn = document.getElementById('backend-retry-btn');
+const backendCopyBtn = document.getElementById('backend-copy-btn');
+
+function applyBackendStatus(status) {
+  if (!status || typeof status !== 'object') return;
+  const prev = backendState;
+  backendState = status.state;
+  lastBackendStatus = status;
+  if (status.state === 'starting') {
+    hideBackendError();
+    setStatus('offline', 'Connecting...');
+  } else if (status.state === 'ready') {
+    hideBackendError();
+    if (currentSessionId) {
+      // Already had a session (e.g. backend restarted underneath us): just restore the badge.
+      if (prev !== 'ready') setStatus('online', 'Ready');
+    }
+    onBackendReady();
+  } else if (status.state === 'failed') {
+    setStatus('offline', 'Backend failed to start');
+    showBackendError(status);
+  }
+}
+
+function backendDetailsText(status) {
+  const lines = [
+    'DeepConsole backend failure',
+    `State: ${status.state || 'unknown'}`,
+    `Port: ${status.port != null ? status.port : 'unknown'}`,
+    `Message: ${status.message || '(none)'}`,
+  ];
+  if (status.logTail) lines.push('', 'Log tail:', String(status.logTail));
+  return lines.join('\n');
+}
+
+function showBackendError(status) {
+  if (!backendErrorPanel) return;
+  backendErrorMessage.textContent = status.message || 'The backend exited before it became ready.';
+  const tail = status.logTail ? String(status.logTail) : '';
+  backendErrorLog.textContent = tail;               // text only — never parsed as HTML
+  backendErrorLogWrap.style.display = tail ? '' : 'none';
+  backendErrorNote.textContent = '';
+  backendRetryBtn.disabled = false;
+  backendErrorPanel.style.display = '';
+}
+
+function hideBackendError() {
+  if (backendErrorPanel) backendErrorPanel.style.display = 'none';
+}
+
+if (backendApi && backendErrorPanel) {
+  backendRetryBtn.addEventListener('click', async () => {
+    backendRetryBtn.disabled = true;
+    backendErrorNote.textContent = 'Restarting backend…';
+    try {
+      const result = await backendApi.restart();
+      // restart() may resolve with the new status; events normally arrive anyway.
+      if (result && typeof result === 'object' && result.state) applyBackendStatus(result);
+    } catch (err) {
+      backendErrorNote.textContent = `Restart failed: ${(err && err.message) || err}`;
+    } finally {
+      backendRetryBtn.disabled = false;
+    }
+  });
+  backendCopyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(backendDetailsText(lastBackendStatus || {}));
+      backendErrorNote.textContent = 'Details copied.';
+    } catch (err) {
+      backendErrorNote.textContent = 'Could not copy to the clipboard.';
+    }
+  });
+}
+
+if (backendApi && typeof backendApi.onStatus === 'function') {
+  backendApi.onStatus(applyBackendStatus);
+  if (typeof backendApi.getStatus === 'function') {
+    // Catch up on a status that was sent before this script subscribed (e.g. an early crash).
+    Promise.resolve(backendApi.getStatus())
+      .then(applyBackendStatus)
+      .catch((err) => console.warn('[DeepConsole] backend.getStatus failed', err));
+  }
 }
 
 // ─── Add Message to Chat ────────────────────────────────────────────────────
@@ -401,7 +506,7 @@ function startDelegationPanel(subtasks) {
   streamBuffer = '';
   const el = document.createElement('div');
   el.className = 'delegation-panel';
-  el.innerHTML = `<div class="delegation-header">${subtasks.length} agent${subtasks.length === 1 ? '' : 's'} deployed</div>
+  el.innerHTML = `<div class="delegation-header">${Number(subtasks.length) || 0} agent${subtasks.length === 1 ? '' : 's'} deployed</div>
     <div class="delegation-cards"></div>`;
   const cardsEl = el.querySelector('.delegation-cards');
   const cards = new Map();
@@ -507,15 +612,17 @@ function showErrorWithDoctor(errorMsg) {
   avatar.textContent = '⟁';
   const bubble = document.createElement('div');
   bubble.className = 'message-bubble';
-  bubble.innerHTML = `<span style="color:var(--error)">⚠️ Error: ${errorMsg.replace(/</g,'&lt;')}</span><br>
-    <button class="ask-claude-btn" id="ask-dr-claude-btn">🩺 Ask Dr. Claude to diagnose this</button>`;
+  bubble.innerHTML = `<span style="color:var(--error)">⚠️ Error: ${escapeHtml(errorMsg)}</span><br>
+    <button class="ask-claude-btn">🩺 Ask Dr. Claude to diagnose this</button>`;
   content.appendChild(avatar);
   content.appendChild(bubble);
   div.appendChild(content);
   chatMessages.appendChild(div);
   chatMessages.scrollTop = chatMessages.scrollHeight;
 
-  document.getElementById('ask-dr-claude-btn')?.addEventListener('click', () => {
+  // Bind to this bubble's own button: every error bubble has one, so a shared id
+  // made getElementById return the oldest button and left new ones dead.
+  bubble.querySelector('.ask-claude-btn')?.addEventListener('click', () => {
     invokeDrClaude(errorMsg);
   });
 }
@@ -563,23 +670,7 @@ async function invokeDrClaude(errorMsg) {
   doctorBody.scrollTop = doctorBody.scrollHeight;
 }
 
-function formatText(text) {
-  if (!text) return '';
-  let escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  // Code blocks
-  escaped = escaped.replace(/```(\w*)\n?([\s\S]*?)```/g, '<pre><code>$2</code></pre>');
-  // Inline code
-  escaped = escaped.replace(/`([^`]+)`/g, '<code>$1</code>');
-  // Bold
-  escaped = escaped.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  // Italic
-  escaped = escaped.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  // Links
-  escaped = escaped.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
-  // Line breaks
-  escaped = escaped.replace(/\n/g, '<br>');
-  return escaped;
-}
+// formatText() and escapeHtml() live in format.js, loaded before this file.
 
 // ─── Send Message ──────────────────────────────────────────────────────────
 /**
@@ -639,7 +730,7 @@ async function sendMessage(textArg) {
         case 'tool_call':
           finishStreaming();
           addToolCall(data.name, data.args);
-          currentTool.innerHTML = `🔧 Using <span class="tool-name">${data.name}</span>`;
+          currentTool.innerHTML = `🔧 Using <span class="tool-name">${escapeHtml(data.name)}</span>`;
           if (data.name === 'browser_open' || data.name === 'navigate' || data.name === 'browser_navigate') {
             switchTab('browser');
           }
@@ -830,6 +921,23 @@ browserBack.addEventListener('click', () => {
 
 browserForward.addEventListener('click', () => {
   if (browserWebview.canGoForward()) browserWebview.goForward();
+});
+
+// Links in chat / Dr. Claude replies must never load in this window (it holds the
+// window.deepconsole bridge) nor open as a child window (which would inherit it).
+// Open http(s) links in the built-in browser panel instead; drop anything else.
+document.addEventListener('click', (e) => {
+  const a = e.target.closest && e.target.closest('a[href]');
+  if (!a) return;
+  e.preventDefault();
+  const url = a.getAttribute('href') || '';
+  if (!/^https?:\/\//i.test(url)) return;
+  browserUrl.value = url;
+  browserWebview.src = url;
+  switchTab('browser');
+});
+document.addEventListener('auxclick', (e) => {   // middle-click would otherwise open a window
+  if (e.target.closest && e.target.closest('a[href]')) e.preventDefault();
 });
 
 browserRefresh.addEventListener('click', () => {
@@ -1082,7 +1190,7 @@ async function loadAgents() {
     const agents = await window.deepconsole.agents.list();
     renderAgentList(agents);
   } catch (err) {
-    agentsList.innerHTML = `<div class="agents-loading">⚠️ Failed to load agents: ${err.message}</div>`;
+    agentsList.innerHTML = `<div class="agents-loading">⚠️ Failed to load agents: ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -1100,16 +1208,16 @@ function renderAgentList(agents) {
 
     const icon = hatIcon(agent.id);
 
-    const decisions = (agent.decisions || []).map(d => `<span class="agent-badge">${d}</span>`).join('');
+    const decisions = (agent.decisions || []).map(d => `<span class="agent-badge">${escapeHtml(d)}</span>`).join('');
 
     card.innerHTML = `
       <div class="agent-card-icon">${icon}</div>
       <div class="agent-card-info">
-        <div class="agent-card-name">${agent.name || agent.id}</div>
-        <div class="agent-card-role">${agent.role || ''}</div>
+        <div class="agent-card-name">${escapeHtml(agent.name || agent.id)}</div>
+        <div class="agent-card-role">${escapeHtml(agent.role || '')}</div>
         <div class="agent-card-decisions">${decisions}</div>
       </div>
-      <div class="agent-card-meta">${(agent.expertise || []).length} skills</div>
+      <div class="agent-card-meta">${Number((agent.expertise || []).length)} skills</div>
     `;
 
     const actions = agent.builtin ? '' :
@@ -1139,10 +1247,10 @@ async function showAgentDetail(agentId) {
     if (!agent) return;
 
     agentDetailName.textContent = agent.name || agent.id;
-    const expertise = (agent.expertise || []).map(e => `<span class="detail-expertise-item">${e}</span>`).join('');
-    const decisions = (agent.decisions || []).map(d => `<span class="agent-badge">${d}</span>`).join('');
-    const tools = (agent.requiredTools || []).map(t => `<code>${t}</code>`).join(', ');
-    const caps = (agent.capabilities || []).map(c => `<li>${c}</li>`).join('');
+    const expertise = (agent.expertise || []).map(e => `<span class="detail-expertise-item">${escapeHtml(e)}</span>`).join('');
+    const decisions = (agent.decisions || []).map(d => `<span class="agent-badge">${escapeHtml(d)}</span>`).join('');
+    const tools = (agent.requiredTools || []).map(t => `<code>${escapeHtml(t)}</code>`).join(', ');
+    const caps = (agent.capabilities || []).map(c => `<li>${escapeHtml(c)}</li>`).join('');
 
     // Only show first 1000 chars of system prompt
     const promptPreview = (agent.systemPrompt || '').slice(0, 800) + '...';
@@ -1150,21 +1258,21 @@ async function showAgentDetail(agentId) {
     agentDetailContent.innerHTML = `
       <div class="detail-section">
         <div class="detail-section-title">Role</div>
-        <p>${agent.role || 'N/A'}</p>
+        <p>${escapeHtml(agent.role || 'N/A')}</p>
       </div>
       <div class="detail-section">
         <div class="detail-section-title">Decisions</div>
         <div class="agent-card-decisions">${decisions}</div>
       </div>
       <div class="detail-section">
-        <div class="detail-section-title">Expertise (${(agent.expertise || []).length})</div>
+        <div class="detail-section-title">Expertise (${Number((agent.expertise || []).length)})</div>
         <div class="detail-expertise">${expertise}</div>
       </div>
       ${caps ? `<div class="detail-section"><div class="detail-section-title">Capabilities</div><ul>${caps}</ul></div>` : ''}
       ${tools ? `<div class="detail-section"><div class="detail-section-title">Tools</div><p>${tools}</p></div>` : ''}
       <div class="detail-section">
         <div class="detail-section-title">System Prompt (preview)</div>
-        <pre style="font-size:10px;max-height:150px;overflow-y:auto;background:var(--bg-primary);padding:8px;border-radius:4px;">${promptPreview}</pre>
+        <pre style="font-size:10px;max-height:150px;overflow-y:auto;background:var(--bg-primary);padding:8px;border-radius:4px;">${escapeHtml(promptPreview)}</pre>
       </div>
     `;
 
@@ -1204,7 +1312,7 @@ abuddiScoreBtn.addEventListener('click', async () => {
       const breakdown = parsed.breakdown || {};
       const recommendation = parsed.recommendation || '';
 
-      let html = `<div class="abuddi-total-score">${score}/60</div>`;
+      let html = `<div class="abuddi-total-score">${escapeHtml(score)}/60</div>`;
 
       // Dimensions
       const dims = [
@@ -1221,18 +1329,18 @@ abuddiScoreBtn.addEventListener('click', async () => {
         if (d) {
           html += `<div class="abuddi-dimension">
             <span class="abuddi-dimension-name">${dim.label}</span>
-            <span class="abuddi-dimension-score">${d.score}/10</span>
+            <span class="abuddi-dimension-score">${escapeHtml(d.score)}/10</span>
           </div>`;
         }
       }
 
       if (recommendation) {
-        html += `<div class="abuddi-recommendation">${recommendation}</div>`;
+        html += `<div class="abuddi-recommendation">${escapeHtml(recommendation)}</div>`;
       }
 
       if (parsed.suggested_hats && parsed.suggested_hats.length > 0) {
         html += `<div style="margin-top:6px;text-align:center;font-size:10px;color:var(--text-muted)">
-          Suggested hats: ${parsed.suggested_hats.join(', ')}
+          Suggested hats: ${escapeHtml(parsed.suggested_hats.join(', '))}
         </div>`;
       }
 
@@ -1240,10 +1348,10 @@ abuddiScoreBtn.addEventListener('click', async () => {
     } else {
       abuddiResult.innerHTML = `
         <div class="console-info">Could not parse complexity score. Raw response:</div>
-        <pre style="font-size:10px;margin-top:4px;white-space:pre-wrap">${(result.raw_response || '').slice(0, 1000)}</pre>`;
+        <pre style="font-size:10px;margin-top:4px;white-space:pre-wrap">${escapeHtml(String(result.raw_response || '').slice(0, 1000))}</pre>`;
     }
   } catch (err) {
-    abuddiResult.innerHTML = `<div class="result-error">✗ Error: ${err.message}</div>`;
+    abuddiResult.innerHTML = `<div class="result-error">✗ Error: ${escapeHtml(err.message)}</div>`;
   }
 
   abuddiScoreBtn.disabled = false;
@@ -1329,9 +1437,9 @@ async function refreshMemoryView() {
 function formatMemoryValue(value, depth = 0) {
   if (value === null || value === undefined) return '<span class="memory-entry-null">null</span>';
   const t = typeof value;
-  if (t === 'string') return `<span class="memory-entry-string">"${value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"</span>`;
-  if (t === 'number') return `<span class="memory-entry-number">${value}</span>`;
-  if (t === 'boolean') return `<span class="memory-entry-bool">${value}</span>`;
+  if (t === 'string') return `<span class="memory-entry-string">"${escapeHtml(value)}"</span>`;
+  if (t === 'number') return `<span class="memory-entry-number">${escapeHtml(value)}</span>`;
+  if (t === 'boolean') return `<span class="memory-entry-bool">${escapeHtml(value)}</span>`;
   if (Array.isArray(value)) {
     if (depth > 2) return `<span class="memory-entry-object">[Array(${value.length})]</span>`;
     const items = value.map(v => formatMemoryValue(v, depth + 1)).join(', ');
@@ -1340,11 +1448,11 @@ function formatMemoryValue(value, depth = 0) {
   if (t === 'object') {
     if (depth > 2) return `<span class="memory-entry-object">{${Object.keys(value).length} keys}</span>`;
     const entries = Object.entries(value).map(([k, v]) =>
-      `<span class="memory-entry-key">${k}</span>: ${formatMemoryValue(v, depth + 1)}`
+      `<span class="memory-entry-key">${escapeHtml(k)}</span>: ${formatMemoryValue(v, depth + 1)}`
     ).join(', ');
     return `<span class="memory-entry-object">{ ${entries} }</span>`;
   }
-  return `<span class="memory-entry-string">${String(value)}</span>`;
+  return `<span class="memory-entry-string">${escapeHtml(String(value))}</span>`;
 }
 
 async function loadMemoryStore() {
@@ -1353,13 +1461,13 @@ async function loadMemoryStore() {
   try {
     const data = await window.deepconsole.memory.get(memoryCurrentTier, memoryCurrentNamespace, undefined);
     if (data.error) {
-      memoryContent.innerHTML = '<div class="console-info">Error: ' + data.error + '</div>';
+      memoryContent.innerHTML = '<div class="console-info">Error: ' + escapeHtml(data.error) + '</div>';
       return;
     }
     memoryRawData = data.memory || {};
     renderMemoryEntries();
   } catch (err) {
-    memoryContent.innerHTML = '<div class="console-info">Failed to load: ' + err.message + '</div>';
+    memoryContent.innerHTML = '<div class="console-info">Failed to load: ' + escapeHtml(err.message) + '</div>';
   }
 }
 
@@ -1431,7 +1539,7 @@ function renderMemoryEntries() {
     memoryContent.innerHTML = '<div class="console-info">No entries match the current type filter.</div>';
     return;
   }
-  var html = '<div class="mem-header-bar">' + entries.length + ' of ' + keys.length + ' key(s) in ' + memoryCurrentTier + '/' + memoryCurrentNamespace + '</div>';
+  var html = '<div class="mem-header-bar">' + entries.length + ' of ' + keys.length + ' key(s) in ' + escapeHtml(memoryCurrentTier + '/' + memoryCurrentNamespace) + '</div>';
   if (memoryViewMode === 'grouped') {
     html += renderGroupedView(entries);
   } else {
@@ -1472,7 +1580,7 @@ function renderMemoryEntries() {
     (function(hdr) {
       hdr.addEventListener('click', function() {
         var prefix = hdr.dataset.groupPrefix;
-        var body = document.querySelector('.mem-group-body[data-group-prefix="' + prefix + '"]');
+        var body = hdr.nextElementSibling;
         if (body) {
           if (memoryCollapsedGroups.has(prefix)) {
             memoryCollapsedGroups.delete(prefix);
@@ -1496,9 +1604,9 @@ function renderFlatView(entries) {
     var type = getValueType(e.val);
     var preview = getValuePreview(e.val, 50);
     var badge = getTypeBadge(type);
-    html += '<div class="mem-entry-row" data-mem-key="' + e.key.replace(/"/g, '&quot;').replace(/'/g, '&#39;') + '">' +
-      '<span class="mem-entry-key">' + e.key + '</span> ' + badge + ' ' +
-      '<span class="mem-entry-value" title="Click to copy value">' + preview + '</span></div>';
+    html += '<div class="mem-entry-row" data-mem-key="' + escapeHtml(e.key) + '">' +
+      '<span class="mem-entry-key">' + escapeHtml(e.key) + '</span> ' + badge + ' ' +
+      '<span class="mem-entry-value" title="Click to copy value">' + escapeHtml(preview) + '</span></div>';
   }
   html += '</div>';
   return html;
@@ -1525,19 +1633,19 @@ function renderGroupedView(entries) {
     var displayStyle = isCollapsed ? 'display:none;' : '';
     var toggleIcon = isCollapsed ? '\u25b6' : '\u25bc';
     html += '<div class="mem-group">' +
-      '<div class="mem-group-header" data-group-prefix="' + prefix + '">' +
+      '<div class="mem-group-header" data-group-prefix="' + escapeHtml(prefix) + '">' +
       '<span class="mem-group-toggle">' + toggleIcon + '</span> ' +
-      '<span class="mem-group-prefix">' + prefix + '</span> ' +
+      '<span class="mem-group-prefix">' + escapeHtml(prefix) + '</span> ' +
       '<span class="mem-group-count">' + groupEntries.length + '</span></div>' +
-      '<div class="mem-group-body" data-group-prefix="' + prefix + '" style="' + displayStyle + '">';
+      '<div class="mem-group-body" data-group-prefix="' + escapeHtml(prefix) + '" style="' + displayStyle + '">';
     for (var ei = 0; ei < groupEntries.length; ei++) {
       var e2 = groupEntries[ei];
       var type2 = getValueType(e2.val);
       var preview2 = getValuePreview(e2.val, 50);
       var badge2 = getTypeBadge(type2);
-      html += '<div class="mem-entry-row" data-mem-key="' + e2.key.replace(/"/g, '&quot;').replace(/'/g, '&#39;') + '">' +
-        '<span class="mem-entry-key">' + e2.key + '</span> ' + badge2 + ' ' +
-        '<span class="mem-entry-value" title="Click to copy value">' + preview2 + '</span></div>';
+      html += '<div class="mem-entry-row" data-mem-key="' + escapeHtml(e2.key) + '">' +
+        '<span class="mem-entry-key">' + escapeHtml(e2.key) + '</span> ' + badge2 + ' ' +
+        '<span class="mem-entry-value" title="Click to copy value">' + escapeHtml(preview2) + '</span></div>';
     }
     html += '</div></div>';
   }
@@ -1613,7 +1721,7 @@ memoryClearCurrent?.addEventListener('click', async () => {
     await loadMemoryStore();
     await updateMemoryStats();
   } catch (err) {
-    memoryContent.innerHTML = `<div class="result-error">Error: ${err.message}</div>`;
+    memoryContent.innerHTML = `<div class="result-error">Error: ${escapeHtml(err.message)}</div>`;
   }
 });
 
@@ -1629,7 +1737,7 @@ memorySetBtn.addEventListener('click', async () => {
     await loadMemoryStore();
     await updateMemoryStats();
   } catch (err) {
-    memoryContent.innerHTML = `<div class="result-error">Error: ${err.message}</div>`;
+    memoryContent.innerHTML = `<div class="result-error">Error: ${escapeHtml(err.message)}</div>`;
   }
 });
 
@@ -1645,7 +1753,7 @@ memoryAppendBtn.addEventListener('click', async () => {
     await loadMemoryStore();
     await updateMemoryStats();
   } catch (err) {
-    memoryContent.innerHTML = `<div class="result-error">Error: ${err.message}</div>`;
+    memoryContent.innerHTML = `<div class="result-error">Error: ${escapeHtml(err.message)}</div>`;
   }
 });
 
@@ -1659,7 +1767,7 @@ memoryDeleteBtn.addEventListener('click', async () => {
     await loadMemoryStore();
     await updateMemoryStats();
   } catch (err) {
-    memoryContent.innerHTML = `<div class="result-error">Error: ${err.message}</div>`;
+    memoryContent.innerHTML = `<div class="result-error">Error: ${escapeHtml(err.message)}</div>`;
   }
 });
 
@@ -1676,15 +1784,15 @@ memorySearchBtn.addEventListener('click', async () => {
       return;
     }
     let html = `<div style="color:var(--text-muted);font-size:10px;padding:4px 8px;border-bottom:1px solid rgba(255,255,255,0.05);">
-      ${results.length} match(es) for "${query}"
+      ${results.length} match(es) for "${escapeHtml(query)}"
     </div>`;
     for (const r of results) {
       const formatted = formatMemoryValue(r.value);
-      html += `<div class="memory-entry"><span class="memory-entry-key">${r.key}</span>: ${formatted}</div>`;
+      html += `<div class="memory-entry"><span class="memory-entry-key">${escapeHtml(r.key)}</span>: ${formatted}</div>`;
     }
     memoryContent.innerHTML = html;
   } catch (err) {
-    memoryContent.innerHTML = `<div class="result-error">Error: ${err.message}</div>`;
+    memoryContent.innerHTML = `<div class="result-error">Error: ${escapeHtml(err.message)}</div>`;
   }
 });
 
@@ -1907,14 +2015,11 @@ window.deepconsole._webview.onCapture(function(data) {
 
 
 (async function boot() {
-  if (window.deepconsole.launchAutonomous) {
-    // --autonomous (fleet manager): skip the session picker, start a fresh session, auto-enable autonomous.
-    const ok = await initSession();
-    if (ok) enableAutonomousMode();
-    return;   // if the server wasn't ready, the onReady handler retries (initSession + enableAutonomousMode)
-  }
-  const ok = await resumeOrCreateSession();
-  if (!ok) {
+  // Shares onBackendReady's in-flight guard, so a ready event arriving mid-boot can't
+  // open a second session picker. If the server isn't up yet, initSession fails and the
+  // next ready signal (llm:ready or backend status 'ready') retries.
+  await onBackendReady();
+  if (!currentSessionId) {
     console.log('[DeepConsole] Will retry session creation when server is ready...');
   }
 })();
@@ -1972,7 +2077,7 @@ async function loadGrimoires() {
     grimoiresList = Array.isArray(grimoires) ? grimoires : [];
     renderGrimoires();
   } catch (err) {
-    grimoiresListEl.innerHTML = '<div class="grimoires-loading">Error: ' + err.message + '</div>';
+    grimoiresListEl.innerHTML = '<div class="grimoires-loading">Error: ' + escapeHtml(err.message) + '</div>';
   }
 }
 
@@ -2095,11 +2200,6 @@ function renderGrimoireCard(grimoire, isEndowed) {
   return card;
 }
 
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
 // ─── Read Grimoire ──────────────────────────────────────────────────────────
 function readGrimoire(grimoire) {
   var gId = grimoire.id || grimoire._id || '';
@@ -2173,7 +2273,7 @@ function openCreateModal() {
 function openEditModal(grimoire) {
   var gId = grimoire.id || grimoire._id || '';
   grimoiresEditingId = gId;
-  grimoireModalTitle.textContent = 'Edit Grimoire: ' + escapeHtml(gId);
+  grimoireModalTitle.textContent = 'Edit Grimoire: ' + gId;
   grimoireFormId.value = gId;
   grimoireFormId.disabled = true;
   grimoireFormTitle.value = grimoire.title || grimoire.name || '';
@@ -2487,9 +2587,9 @@ function renderBrainWormSightings() {
     html += '<div class="brainworm-sighting" style="border-left:3px solid ' + color + ';">';
     html += '<div class="brainworm-sighting-header">';
     html += '<span class="brainworm-sighting-icon">' + icon + '</span>';
-    html += '<span class="brainworm-sighting-worm">' + s.worm + '</span>';
-    html += '<span class="brainworm-sighting-time">' + ts + '</span>';
-    html += '<span class="brainworm-sighting-tier" style="color:var(--text-muted);font-size:9px;">' + (s.tier || '') + '/' + (s.namespace || '') + '</span>';
+    html += '<span class="brainworm-sighting-worm">' + escapeHtml(s.worm) + '</span>';
+    html += '<span class="brainworm-sighting-time">' + escapeHtml(ts) + '</span>';
+    html += '<span class="brainworm-sighting-tier" style="color:var(--text-muted);font-size:9px;">' + escapeHtml((s.tier || '') + '/' + (s.namespace || '')) + '</span>';
     html += '</div>';
     html += '<div class="brainworm-sighting-preview">' + escapeHtml(preview) + '</div>';
     if (detail) {
@@ -2547,10 +2647,10 @@ async function triggerBrainWormBurrow() {
       // Sightings will arrive via SSE
       brainwormsList.innerHTML = '<div class="console-info">🧠 Curator revalidating facts… results arriving shortly via live stream.</div>';
     } else if (result && result.error) {
-      brainwormsList.innerHTML = '<div class="result-error">Error: ' + result.error + '</div>';
+      brainwormsList.innerHTML = '<div class="result-error">Error: ' + escapeHtml(result.error) + '</div>';
     }
   } catch (err) {
-    brainwormsList.innerHTML = '<div class="result-error">Error: ' + err.message + '</div>';
+    brainwormsList.innerHTML = '<div class="result-error">Error: ' + escapeHtml(err.message) + '</div>';
   }
   setTimeout(function() {
     brainwormsBurrowBtn.disabled = false;
@@ -2566,7 +2666,7 @@ async function clearBrainWormSightings() {
     brainwormsAllSightings = [];
     renderBrainWormSightings();
   } catch (err) {
-    brainwormsList.innerHTML = '<div class="result-error">Error: ' + err.message + '</div>';
+    brainwormsList.innerHTML = '<div class="result-error">Error: ' + escapeHtml(err.message) + '</div>';
   }
 }
 
@@ -2644,8 +2744,8 @@ function renderRoster(roster) {
     const row = document.createElement('div');
     row.className = 'overmind-arm';
     const dot = arm.status === 'offline' ? '⚫' : (arm.status === 'working' ? '🟢' : '🟡');
-    const askBtn = arm.id === myArmId ? '' : `<button data-ask="${arm.id}" class="btn btn-secondary btn-sm">Ask</button>`;
-    row.innerHTML = `<span>${dot} <strong>${arm.name}</strong> — ${arm.status}${arm.focus ? ' · ' + arm.focus : ''}</span>${askBtn}`;
+    const askBtn = arm.id === myArmId ? '' : `<button data-ask="${escapeHtml(arm.id)}" class="btn btn-secondary btn-sm">Ask</button>`;
+    row.innerHTML = `<span>${dot} <strong>${escapeHtml(arm.name)}</strong> — ${escapeHtml(arm.status)}${arm.focus ? ' · ' + escapeHtml(arm.focus) : ''}</span>${askBtn}`;
     overmindRoster.appendChild(row);
   });
   overmindRoster.querySelectorAll('[data-ask]').forEach((b) => b.addEventListener('click', async () => {
@@ -2684,17 +2784,17 @@ function renderBoard(board) {
     const card = document.createElement('div');
     card.className = 'overmind-item-card';
     let action = '';
-    if (item.state === 'open' && item.blocked) action = `<em title="waiting on: ${(item.depends_on || []).join(', ')}">⛓ blocked (${(item.depends_on || []).length} prereq)</em>`;
-    else if (item.state === 'open') action = `<button data-claim="${item.id}" class="btn btn-primary btn-sm">Claim</button>`;
-    else if (item.state === 'claimed' && item.claimed_by === myArmId) action = `<button data-done="${item.id}" class="btn btn-primary btn-sm">Done</button> <button data-release="${item.id}" class="btn btn-secondary btn-sm">Release</button>`;
-    else if (item.state === 'claimed') action = `<em>claimed by ${item.claimed_by}</em>`;
+    if (item.state === 'open' && item.blocked) action = `<em title="waiting on: ${escapeHtml((item.depends_on || []).join(', '))}">⛓ blocked (${Number((item.depends_on || []).length)} prereq)</em>`;
+    else if (item.state === 'open') action = `<button data-claim="${escapeHtml(item.id)}" class="btn btn-primary btn-sm">Claim</button>`;
+    else if (item.state === 'claimed' && item.claimed_by === myArmId) action = `<button data-done="${escapeHtml(item.id)}" class="btn btn-primary btn-sm">Done</button> <button data-release="${escapeHtml(item.id)}" class="btn btn-secondary btn-sm">Release</button>`;
+    else if (item.state === 'claimed') action = `<em>claimed by ${escapeHtml(item.claimed_by)}</em>`;
     else action = '<em>✓ done</em>';
     const icon = item.state === 'done' ? '✅' : item.state === 'claimed' ? '🔄' : item.blocked ? '⛓' : '🟢';
     const expanded = expandedBoardItems.has(item.id);
     card.innerHTML = `
-      <div class="overmind-item-header" data-toggle="${item.id}">
+      <div class="overmind-item-header" data-toggle="${escapeHtml(item.id)}">
         <span class="overmind-item-caret">${expanded ? '▾' : '▸'}</span>
-        <span class="overmind-item-title">${icon} ${item.title}</span>
+        <span class="overmind-item-title">${icon} ${escapeHtml(item.title)}</span>
         <span class="overmind-item-action">${action}</span>
       </div>
       <div class="overmind-item-body"${expanded ? '' : ' style="display:none"'}></div>`;
@@ -2730,7 +2830,7 @@ document.getElementById('overmind-post-btn').addEventListener('click', async () 
 function addIncomingAsk(ev) {
   const row = document.createElement('div');
   row.className = 'overmind-ask';
-  row.innerHTML = `<span><strong>${ev.from}</strong> asks: ${ev.message}</span> <button class="btn btn-primary btn-sm">Reply</button>`;
+  row.innerHTML = `<span><strong>${escapeHtml(ev.from)}</strong> asks: ${escapeHtml(ev.message)}</span> <button class="btn btn-primary btn-sm">Reply</button>`;
   row.querySelector('button').addEventListener('click', async () => {
     const answer = prompt('Your reply:'); if (answer == null) return;
     await window.deepconsole.overmind.reply(ev.ask_id, answer); row.remove();

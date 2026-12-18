@@ -9,23 +9,42 @@ Run: python -m uvicorn overmind.app:app --host 127.0.0.1 --port 9200
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import logging
 import os
 import time
 import urllib.request
 import uuid
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from overmind.store import OvermindStore
 
 app = FastAPI(title="Overmind")
-app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
-)
+
+# Auth: the DeepConsole instance (or fleet manager) that spawns the Overmind
+# passes a random OVERMIND_TOKEN; every route but GET /health then requires
+# `Authorization: Bearer <token>`. No CORS, and any request carrying an Origin
+# header (i.e. from a web page) is refused. Unset = unauthenticated dev mode.
+_TOKEN = os.environ.pop("OVERMIND_TOKEN", "") or None
+if _TOKEN is None:
+    logging.getLogger("overmind").warning(
+        "OVERMIND_TOKEN is not set: the Overmind API is UNAUTHENTICATED (dev mode).")
+
+
+@app.middleware("http")
+async def _auth_guard(request: Request, call_next):
+    if request.headers.get("origin") is not None:
+        return JSONResponse(status_code=403, content={"error": "cross-origin requests are not allowed"})
+    if _TOKEN and request.url.path != "/health":
+        scheme, _, tok = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(tok.strip().encode(), _TOKEN.encode()):
+            return JSONResponse(status_code=401, content={"error": "unauthorized"},
+                                headers={"WWW-Authenticate": "Bearer"})
+    return await call_next(request)
 
 # Claim lease must outlast a real job: autonomous arms run multi-minute code
 # tasks in chat, and an expired lease silently reopens an in-progress item
@@ -90,7 +109,22 @@ def _broadcast_board():
     hub.publish({"type": "board", "board": store.board()})
 
 
-BACKEND_URL = "http://127.0.0.1:8000"
+def _backend_target() -> tuple[str, str | None]:
+    """(base URL, bearer token) of the abuddi backend. DeepConsole passes the path
+    of its backend.json (DEEPCONSOLE_BACKEND_STATE), re-read on every call since
+    the backend's port and token change when it restarts; env vars are the fallback."""
+    port = os.environ.get("DEEPCONSOLE_LLM_PORT", "8000")
+    token = os.environ.get("DEEPCONSOLE_LLM_TOKEN") or None
+    state = os.environ.get("DEEPCONSOLE_BACKEND_STATE")
+    if state:
+        try:
+            with open(state, encoding="utf-8") as f:
+                st = json.load(f)
+            if isinstance(st.get("port"), int) and st.get("token"):
+                port, token = str(st["port"]), st["token"]
+        except Exception:
+            pass
+    return f"http://127.0.0.1:{port}", token
 
 
 def _ghost_record(text: str) -> None:
@@ -98,10 +132,12 @@ def _ghost_record(text: str) -> None:
     Best-effort: if the backend is unreachable, drop it (presence/board are the
     source of truth; learnings are a bonus)."""
     try:
+        base, token = _backend_target()
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         data = json.dumps({"text": text}).encode()
-        req = urllib.request.Request(
-            f"{BACKEND_URL}/knowledge/learning", data=data,
-            headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(f"{base}/knowledge/learning", data=data, headers=headers)
         urllib.request.urlopen(req, timeout=3)
     except Exception:
         pass

@@ -30,17 +30,42 @@ BG, PANEL, LINE, TXT, MUT = "#0b0e14", "#131822", "#27303f", "#e6edf3", "#8b97a7
 GRN, RED, AMB, BLU = "#26d07c", "#ff5470", "#ffb454", "#4aa8ff"
 
 
-def _get(url, timeout=3):
+# Bearer tokens for the fleet's shared backend (:8000) and Overmind (:9200).
+# Created once (per-user dir) and reused, so services and arms started at
+# different times agree. Services get them as ABUDDI_AUTH_TOKEN / OVERMIND_TOKEN,
+# arms as DEEPCONSOLE_LLM_TOKEN / DEEPCONSOLE_OVERMIND_TOKEN.
+TOKENS_FILE = os.path.join(ARMS_ROOT, "fleet-tokens.json")
+
+
+def _fleet_tokens():
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        with open(TOKENS_FILE, encoding="utf-8") as f:
+            t = json.load(f)
+        if t.get("backend") and t.get("overmind"):
+            return t
+    except Exception:
+        pass
+    import secrets
+    t = {"backend": secrets.token_hex(32), "overmind": secrets.token_hex(32)}
+    os.makedirs(ARMS_ROOT, exist_ok=True)
+    with open(TOKENS_FILE, "w", encoding="utf-8") as f:
+        json.dump(t, f)
+    return t
+
+
+def _get(url, timeout=3, token=None):
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
     except Exception:
         return None
 
 
-def _spawn(args, cwd, console=False):
+def _spawn(args, cwd, console=False, env=None):
     flags = subprocess.CREATE_NEW_CONSOLE if console else subprocess.CREATE_NO_WINDOW
-    return subprocess.Popen(args, cwd=cwd, creationflags=flags)
+    return subprocess.Popen(args, cwd=cwd, creationflags=flags,
+                            env={**os.environ, **env} if env else None)
 
 
 class FleetManager:
@@ -123,7 +148,9 @@ class FleetManager:
             self._set_status(f"launching {slot}…")
             try:
                 # --autonomous: skip the session picker + auto-enable autonomous mode (the fleet's whole point)
-                _spawn(["npm.cmd", "start", "--", f"--user-data-dir={profile}", "--autonomous"], DEEPCONSOLE)
+                t = _fleet_tokens()
+                _spawn(["npm.cmd", "start", "--", f"--user-data-dir={profile}", "--autonomous"], DEEPCONSOLE,
+                       env={"DEEPCONSOLE_LLM_TOKEN": t["backend"], "DEEPCONSOLE_OVERMIND_TOKEN": t["overmind"]})
             except Exception as e:
                 self._set_status(f"launch error: {e}")
             time.sleep(5 if i == 0 else 1.5)   # first arm spawns shared services
@@ -131,10 +158,14 @@ class FleetManager:
 
     def start_service(self, which):
         try:
+            t = _fleet_tokens()
             if which == "backend":
-                _spawn(["python", "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", "8000"], LOCALLLM, console=True)
+                _spawn(["python", "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", "8000"], LOCALLLM, console=True,
+                       env={"ABUDDI_AUTH_TOKEN": t["backend"]})
             else:
-                _spawn(["python", "-m", "uvicorn", "overmind.app:app", "--host", "127.0.0.1", "--port", "9200"], DEEPCONSOLE, console=True)
+                _spawn(["python", "-m", "uvicorn", "overmind.app:app", "--host", "127.0.0.1", "--port", "9200"], DEEPCONSOLE, console=True,
+                       env={"OVERMIND_TOKEN": t["overmind"], "DEEPCONSOLE_LLM_PORT": "8000",
+                            "DEEPCONSOLE_LLM_TOKEN": t["backend"]})
             self._set_status(f"started {which}")
         except Exception as e:
             messagebox.showerror("start failed", str(e))
@@ -167,8 +198,9 @@ class FleetManager:
     def _poll_once(self):
         be = _get(BACKEND + "/health") is not None
         ov = _get(OVERMIND + "/health") is not None
-        roster = (_get(OVERMIND + "/arms") or {}).get("roster", []) if ov else []
-        board = (_get(OVERMIND + "/board") or {}).get("board", []) if ov else []
+        tok = _fleet_tokens()["overmind"]
+        roster = (_get(OVERMIND + "/arms", token=tok) or {}).get("roster", []) if ov else []
+        board = (_get(OVERMIND + "/board", token=tok) or {}).get("board", []) if ov else []
         self.root.after(0, lambda: self._render(be, ov, roster, board))
 
     def _render(self, be, ov, roster, board):
