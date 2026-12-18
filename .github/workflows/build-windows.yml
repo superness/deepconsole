@@ -1,4 +1,13 @@
 # .github/workflows/build-windows.yml
+#
+# Builds the DeepConsole Windows installer + portable exe with the abuddi LLM
+# backend bundled as a PyInstaller ONEDIR folder at
+#   resources/abuddi-backend/abuddi-backend.exe
+# Nothing is packaged until the JS tests, the abuddi tests and a smoke test of
+# the frozen backend (including "port 8000 already taken") have passed.
+#
+# The abuddi revision is pinned in abuddi.ref (full commit SHA). Bump it
+# deliberately; never build against abuddi's moving default branch.
 name: Build Windows installer
 
 on:
@@ -9,50 +18,117 @@ on:
 permissions:
   contents: write
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout deepconsole
         uses: actions/checkout@v4
 
-      - name: Checkout abuddi backend
+      # ── DeepConsole JS tests (before anything else is checked out into the
+      #    workspace, so `node --test` only discovers our own tests) ──────────
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: DeepConsole tests
+        run: npm test
+
+      # ── Pinned abuddi backend ────────────────────────────────────────────
+      - name: Read pinned abuddi ref
+        id: abuddi_ref
+        run: |
+          if (-not (Test-Path abuddi.ref)) { throw "abuddi.ref is missing" }
+          $ref = (Get-Content abuddi.ref -Raw).Trim()
+          if ($ref -notmatch '^[0-9a-f]{40}$') { throw "abuddi.ref must contain a full 40-char commit SHA, got '$ref'" }
+          "sha=$ref" >> $env:GITHUB_OUTPUT
+          Write-Host "Building against superness/abuddi@$ref"
+
+      - name: Checkout abuddi backend (pinned)
         uses: actions/checkout@v4
         with:
           repository: superness/abuddi
+          ref: ${{ steps.abuddi_ref.outputs.sha }}
           path: abuddi
+
+      - name: Check abuddi build inputs exist
+        working-directory: abuddi
+        run: |
+          foreach ($f in 'abuddi-backend.spec', 'requirements.txt', 'requirements-dev.txt') {
+            if (-not (Test-Path $f)) { throw "abuddi@${{ steps.abuddi_ref.outputs.sha }} has no $f - bump abuddi.ref to a commit that has the packaging changes" }
+          }
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Build backend exe (PyInstaller)
+      - name: Build backend (PyInstaller onedir)
         working-directory: abuddi
         run: |
-          pip install -r requirements.txt pyinstaller
-          pyinstaller --onefile --name abuddi-backend `
-            --collect-all uvicorn --collect-all fastapi `
-            --distpath ../build run_backend.py
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6,<7"
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+          python -m pip freeze
+          python -m PyInstaller --noconfirm --clean abuddi-backend.spec
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+          if (-not (Test-Path dist/abuddi-backend/abuddi-backend.exe)) {
+            throw "PyInstaller did not produce dist/abuddi-backend/abuddi-backend.exe (is the spec still onedir with name 'abuddi-backend'?)"
+          }
+          $dest = Join-Path $env:GITHUB_WORKSPACE 'build/abuddi-backend'
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+          Copy-Item -Recurse dist/abuddi-backend $dest
+          if (-not (Test-Path (Join-Path $dest 'abuddi-backend.exe'))) { throw "copy to $dest failed" }
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
+      # Installed after the PyInstaller build so pytest & friends never end up
+      # inside the frozen backend.
+      - name: abuddi tests
+        working-directory: abuddi
+        run: |
+          python -m pip install -r requirements-dev.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip install (dev) failed" }
+          python -m pytest -q
+          if ($LASTEXITCODE -ne 0) { throw "abuddi tests failed" }
 
+      - name: Smoke test frozen backend
+        run: ./scripts/smoke-backend.ps1 -ExePath build/abuddi-backend/abuddi-backend.exe
+
+      # ── Package ──────────────────────────────────────────────────────────
       - name: Build installer (electron-builder)
         run: |
-          npm install
           npx electron-builder --win --publish never
+          if ($LASTEXITCODE -ne 0) { throw "electron-builder failed" }
+
+      - name: Smoke test packaged backend
+        run: |
+          $exe = 'dist/win-unpacked/resources/abuddi-backend/abuddi-backend.exe'
+          if (-not (Test-Path $exe)) {
+            Get-ChildItem -Recurse dist/win-unpacked/resources | Select-Object -First 50 FullName | Format-Table -HideTableHeaders
+            throw "packaged backend missing at $exe"
+          }
+          ./scripts/smoke-backend.ps1 -ExePath $exe
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: DeepConsole-Setup
           path: dist/*.exe
+          if-no-files-found: error
 
       - name: Attach installer to the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.exe
+          fail_on_unmatched_files: true

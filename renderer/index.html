@@ -3,6 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Strict CSP: this window holds the full window.deepconsole IPC bridge. No inline
+       scripts/handlers; renderer traffic goes over IPC, so no network connect targets.
+       'unsafe-inline' styles are needed for style="" attributes in markup. frame-src
+       covers the <webview> host frame (Electron hosts the guest behind an internal iframe). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self' about: http: https: data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>DeepConsole</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -53,6 +58,24 @@
               <p>Just ask me to do something! For example: <em>"Open google.com"</em>, or <em>"Remember my name is Alice"</em>, or check <strong>🧠 Memory tab</strong> to view stored data.</p>
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- Backend failure panel (filled by app.js from backend status; text only) -->
+      <div id="backend-error-panel" class="backend-error-panel" role="alert" style="display:none;">
+        <div class="backend-error-header">
+          <span class="backend-error-icon">⚠️</span>
+          <span class="backend-error-title">The DeepConsole backend failed to start</span>
+        </div>
+        <div id="backend-error-message" class="backend-error-message"></div>
+        <details id="backend-error-log-wrap" class="backend-error-log-wrap">
+          <summary>Backend log</summary>
+          <pre id="backend-error-log" class="backend-error-log"></pre>
+        </details>
+        <div class="backend-error-actions">
+          <button id="backend-retry-btn" class="btn btn-primary btn-sm">Retry</button>
+          <button id="backend-copy-btn" class="btn btn-secondary btn-sm">Copy details</button>
+          <span id="backend-error-note" class="backend-error-note"></span>
         </div>
       </div>
 
@@ -448,6 +471,7 @@
     </div>
   </div>
 
+  <script src="format.js"></script>
   <script src="autonomous.js"></script>
   <script src="app.js"></script>
 </body>

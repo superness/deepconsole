@@ -1174,6 +1174,37 @@ body {
   background: linear-gradient(135deg, var(--bg-secondary), var(--bg-tertiary));
 }
 
+/* ─── Backend failure panel ───────────────────────────────────────────────── */
+.backend-error-panel {
+  margin: 0 12px 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--error);
+  border-radius: var(--radius);
+  background: #1a0e0e;
+  font-size: 12px;
+  animation: slideDown 0.2s ease;
+  user-select: text;
+}
+.backend-error-header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.backend-error-title { font-weight: 600; color: var(--error); }
+.backend-error-message { color: var(--text-primary); white-space: pre-wrap; word-break: break-word; }
+.backend-error-log-wrap { margin-top: 8px; }
+.backend-error-log-wrap summary { cursor: pointer; color: var(--text-secondary); }
+.backend-error-log {
+  margin-top: 6px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px;
+  background: var(--bg-primary);
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.backend-error-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.backend-error-note { color: var(--text-muted); font-size: 11px; }
+
 /* ─── Dr. Claude Panel ───────────────────────────────────────────────────── */
 #doctor-panel {
   margin: 0 12px 6px;

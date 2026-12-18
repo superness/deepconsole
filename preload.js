@@ -27,6 +27,18 @@ contextBridge.exposeInMainWorld('deepconsole', {
     },
   },
 
+  // Backend (abuddi) lifecycle status
+  backend: {
+    // cb({ state: 'starting'|'ready'|'failed', port, message, logTail }); returns unsubscribe
+    onStatus: (callback) => {
+      const handler = (_event, status) => callback(status);
+      ipcRenderer.on('backend:status', handler);
+      return () => ipcRenderer.removeListener('backend:status', handler);
+    },
+    getStatus: () => ipcRenderer.invoke('backend:getStatus'),
+    restart: () => ipcRenderer.invoke('backend:restart'),
+  },
+
   // Agent Command Center API
   agents: {
     list: () => ipcRenderer.invoke('agents:list'),

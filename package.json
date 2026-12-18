@@ -7,7 +7,9 @@
     "start": "electron .",
     "dev": "electron . --dev",
     "test": "node --test",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "dist:local": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-local.ps1",
+    "smoke:backend": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-backend.ps1 -ExePath build/abuddi-backend/abuddi-backend.exe"
   },
   "author": "DeepConsole",
   "license": "MIT",
@@ -20,12 +22,11 @@
     "productName": "DeepConsole",
     "directories": { "output": "dist" },
     "files": [
-      "main.js", "preload.js", "browser-preload.js",
-      "grimoire_ipc_block.js", "keystore.js",
-      "renderer/**/*", "package.json"
+      "main.js", "preload.js", "browser-preload.js", "keystore.js",
+      "renderer/**/*", "services/**/*", "package.json"
     ],
     "extraResources": [
-      { "from": "build/abuddi-backend.exe", "to": "abuddi-backend.exe" }
+      { "from": "build/abuddi-backend", "to": "abuddi-backend", "filter": ["**/*"] }
     ],
     "win": { "target": ["nsis", "portable"] },
     "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
