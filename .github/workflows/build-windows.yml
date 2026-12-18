@@ -93,12 +93,7 @@ jobs:
 
       # Installed after the PyInstaller build so pytest & friends never end up
       # inside the frozen backend.
-      # Non-blocking for now: 29 abuddi tests were already failing before the
-      # packaging work (stale expectations in test_engine*, test_safety,
-      # test_server, test_tools). The smoke tests below are the release gate.
-      # Remove continue-on-error once the abuddi suite is green.
       - name: abuddi tests
-        continue-on-error: true
         working-directory: abuddi
         run: |
           python -m pip install -r requirements-dev.txt
